@@ -1,0 +1,5 @@
+# Requirements for podcast subtitle enhancement pipeline
+# Python 3.7+
+
+# HTTP requests library for API calls
+requests>=2.31.0,<3.0.0
