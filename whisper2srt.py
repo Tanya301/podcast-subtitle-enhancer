@@ -1,4 +1,6 @@
 import json
+import argparse
+import sys
 
 """
 Following is the script formatting subtitles from json
@@ -40,141 +42,239 @@ using name they say
 """
 
 
-def main():
-    """Main function"""
+def main(input_file=None, output_file=None):
+    """
+    Main function to convert Deepgram JSON to SRT subtitles
 
-    # to_read = input() # tested with: 'formatted.json'
-    to_read = '060/formatted.json'
+    Args:
+        input_file: Path to input JSON file (default: '060/formatted.json')
+        output_file: Path to output SRT file (default: print to stdout)
+    """
+    # Use default if not provided
+    if input_file is None:
+        input_file = '060/formatted.json'
+
     try:
-        # print('reading file...')
-        with open(to_read) as file:
+        with open(input_file, 'r') as file:
             words_dict = json.load(file)
             words_list = process_json(words_dict)
             subs_list = divide_processed(words_list)
             formatted_subs = '\n\n'.join(subs_list)
-        return formatted_subs
+
+        # Write to file or return
+        if output_file:
+            with open(output_file, 'w') as f:
+                f.write(formatted_subs)
+            print(f'Subtitles written to {output_file}', file=sys.stderr)
+        else:
+            return formatted_subs
 
     except FileNotFoundError:
-        print('ERROR: file not found')
-    except json.JSONDecodeError:
-        print('ERROR: issue decoding json')
+        print(f'ERROR: file not found: {input_file}', file=sys.stderr)
+        sys.exit(1)
+    except json.JSONDecodeError as e:
+        print(f'ERROR: issue decoding json: {e}', file=sys.stderr)
+        sys.exit(1)
+    except KeyError as e:
+        print(f'ERROR: missing expected key in JSON: {e}', file=sys.stderr)
+        sys.exit(1)
 
 
-def process_json(words):
+def process_json(json_data):
     """
-    Function processed the dictionary into a list with the following 
-    formatting: [[word, begin, end, speaker num]]
+    Process Deepgram JSON response into a list of word entries
+
+    Args:
+        json_data: Dictionary containing Deepgram API response
+
+    Returns:
+        List of word entries: [[word, start_time, end_time, speaker_id], ...]
     """
-    # print('processing json...')
     words_list = []
-    for instance in words['results']['channels'][0]['alternatives'][0]['words']:
-        words_list.append([instance['punctuated_word'], instance['start'], \
-            instance['end'], instance['speaker']])
+    word_entries = json_data['results']['channels'][0]['alternatives'][0]['words']
+
+    for word_entry in word_entries:
+        words_list.append([
+            word_entry['punctuated_word'],
+            word_entry['start'],
+            word_entry['end'],
+            word_entry['speaker']
+        ])
+
     return words_list
 
 
-def divide_processed(words):
+def divide_processed(word_entries):
     """
-    Function divides a list of words into a list of subtitles, thinking about:
-    - who is speaking
-    - character count
-    - punctuation
-    - long pauses -- TODO
+    Divide a list of words into subtitles based on:
+    - Speaker changes
+    - Character count (line breaks at 25 chars, new subtitle at 60 chars)
+    - Punctuation (sentence endings)
+    - Long pauses (TODO)
 
-    ! time format:
-    0.06 -> 00:00:00,060
-    1550.68 -> (1550 // 3600):(1550 % 3600 // 60):(1550 % 60),680
+    Args:
+        word_entries: List of [word, start_time, end_time, speaker_id]
+
+    Returns:
+        List of SRT-formatted subtitle strings
     """
-    # print('building subs...')
+    # Constants for subtitle formatting
+    LINE_BREAK_THRESHOLD = 25
+    NEW_SUBTITLE_THRESHOLD = 60
+    SENTENCE_ENDING_PUNCTUATION = '.!?'
 
     def format_time(timecode):
+        """
+        Format time for SRT standard: HH:MM:SS,mmm
+        Example: 0.06 -> 00:00:00,060
+                 1550.68 -> 00:25:50,680
+        """
         time_int = int(timecode)
+        hours = time_int // 3600
+        minutes = (time_int % 3600) // 60
+        seconds = time_int % 60
+
+        # Extract milliseconds (3 digits)
         time_str = str(timecode)
-        return '{hrs}:{mins}:{secs},{decimal}'.format(hrs=time_int//3600, \
-            mins=time_int%3600//60, secs=time_int%60, \
-            decimal=time_str.split('.')[1] if '.' in time_str else 0)
-
-    punctuation = '.!?'
-
-    speakers = assign_speakers(words); # dict
-    sub_counter = 1; # subtitle counter
-    cur_sub = [] # current sub: [text, start, end]
-    subs = [] # list of strings
-    prev_speaker = -1
-    for instance in words: # each instance: [word, start, end, speaker num]
-        if len(cur_sub) == 0:
-            if prev_speaker != instance[3]:
-                cur_sub = [f'{speakers[instance[3]]}: {instance[0]}', \
-                instance[1], instance[2]]
-                prev_speaker = instance[3]
-            else:
-                cur_sub = [f'{speakers[instance[3]]}: {instance[0]}', \
-                instance[1], instance[2]]
+        if '.' in time_str:
+            decimal_part = time_str.split('.')[1]
+            # Pad or truncate to 3 digits
+            milliseconds = (decimal_part + '000')[:3]
         else:
-            if prev_speaker != instance[3]: # speaker change
-                subs.append('{counter}\n{begin} --> {end}\n{text}'\
-                    .format(counter=sub_counter, begin=format_time(cur_sub[1]), \
-                        end=format_time(cur_sub[2]), text=cur_sub[0]))
-                sub_counter += 1
-                cur_sub = [f'{speakers[instance[3]]}: {instance[0]}', \
-                instance[1], instance[2]]
-                prev_speaker = instance[3]
-            elif cur_sub[0][-1] in punctuation: # punctuation
-                subs.append('{counter}\n{begin} --> {end}\n{text}'\
-                    .format(counter=sub_counter, begin=format_time(cur_sub[1]), \
-                        end=format_time(cur_sub[2]), text=cur_sub[0]))
-                sub_counter += 1
-                cur_sub = [f'{instance[0]}', instance[1], instance[2]]
-            elif 25 <= len(cur_sub[0]) and '\n' not in cur_sub[0]: # char count 1
-                cur_sub[0] += '\n'
-                cur_sub[0] += instance[0]
-                cur_sub[2] = instance[2]
-            elif 60 <= len(cur_sub[0]): # char count 2
-                subs.append('{counter}\n{begin} --> {end}\n{text}'\
-                    .format(counter=sub_counter, begin=format_time(cur_sub[1]), \
-                        end=format_time(cur_sub[2]), text=cur_sub[0]))
-                sub_counter += 1
-                cur_sub = [f'{instance[0]}', instance[1], instance[2]]
-            else: # just add the new word
-                cur_sub[0] += ' ' + instance[0]
-                cur_sub[2] = instance[2] 
+            milliseconds = '000'
 
-    return subs
+        return f'{hours:02d}:{minutes:02d}:{seconds:02d},{milliseconds}'
+
+    def format_subtitle(counter, start_time, end_time, text):
+        """Format a single subtitle entry in SRT format"""
+        return f'{counter}\n{format_time(start_time)} --> {format_time(end_time)}\n{text}'
+
+    speakers = assign_speakers(word_entries)
+    subtitle_counter = 1
+    current_subtitle = []  # [text, start_time, end_time]
+    subtitles = []
+    previous_speaker_id = -1
+
+    for word, start_time, end_time, speaker_id in word_entries:
+        # Initialize first subtitle
+        if not current_subtitle:
+            speaker_name = speakers[speaker_id]
+            current_subtitle = [f'{speaker_name}: {word}', start_time, end_time]
+            previous_speaker_id = speaker_id
+            continue
+
+        # Check for speaker change
+        if previous_speaker_id != speaker_id:
+            subtitles.append(format_subtitle(
+                subtitle_counter,
+                current_subtitle[1],
+                current_subtitle[2],
+                current_subtitle[0]
+            ))
+            subtitle_counter += 1
+            speaker_name = speakers[speaker_id]
+            current_subtitle = [f'{speaker_name}: {word}', start_time, end_time]
+            previous_speaker_id = speaker_id
+
+        # Check for sentence ending punctuation
+        elif current_subtitle[0][-1] in SENTENCE_ENDING_PUNCTUATION:
+            subtitles.append(format_subtitle(
+                subtitle_counter,
+                current_subtitle[1],
+                current_subtitle[2],
+                current_subtitle[0]
+            ))
+            subtitle_counter += 1
+            current_subtitle = [word, start_time, end_time]
+
+        # Check for line break threshold (first line)
+        elif len(current_subtitle[0]) >= LINE_BREAK_THRESHOLD and '\n' not in current_subtitle[0]:
+            current_subtitle[0] += '\n' + word
+            current_subtitle[2] = end_time
+
+        # Check for new subtitle threshold (second line full)
+        elif len(current_subtitle[0]) >= NEW_SUBTITLE_THRESHOLD:
+            subtitles.append(format_subtitle(
+                subtitle_counter,
+                current_subtitle[1],
+                current_subtitle[2],
+                current_subtitle[0]
+            ))
+            subtitle_counter += 1
+            current_subtitle = [word, start_time, end_time]
+
+        # Just add the word to current subtitle
+        else:
+            current_subtitle[0] += ' ' + word
+            current_subtitle[2] = end_time
+
+    return subtitles
 
 
-def assign_speakers(words, word_limit=1000):
+def assign_speakers(word_entries, word_limit=1000):
     """
-    Helper function to assign speakers to numbers
+    Assign speaker names to speaker IDs based on name mentions in transcript
+
+    Args:
+        word_entries: List of [word, start_time, end_time, speaker_id]
+        word_limit: Maximum number of words to analyze (default: 1000)
+
+    Returns:
+        Dictionary mapping speaker_id to speaker name
     """
-    speaker_counts = {0: {'Nikolay': 0, 'Michael': 0}, 
-                      1: {'Nikolay': 0, 'Michael': 0},
-                      2: {'Nikolay': 0, 'Michael': 0}}
-    
+    # Initialize counters for known speakers (podcast-specific)
+    SPEAKER_IDS = [0, 1, 2]
+    KNOWN_SPEAKERS = ['Nikolay', 'Michael']
+
+    speaker_counts = {
+        speaker_id: {name: 0 for name in KNOWN_SPEAKERS}
+        for speaker_id in SPEAKER_IDS
+    }
+
+    # Count name mentions for each speaker ID
     words_analyzed = 0
-
-    # Count mentions of each name for each speaker
-    for instance in words:
+    for word, _, _, speaker_id in word_entries:
         if words_analyzed >= word_limit:
             break
-        if 'nikola' in instance[0].lower():
-            speaker_counts[instance[3]]['Nikolay'] += 1
-        elif 'michael' in instance[0].lower():
-            speaker_counts[instance[3]]['Michael'] += 1
+
+        word_lower = word.lower()
+        if 'nikola' in word_lower:
+            speaker_counts[speaker_id]['Nikolay'] += 1
+        elif 'michael' in word_lower:
+            speaker_counts[speaker_id]['Michael'] += 1
+
         words_analyzed += 1
 
+    # Assign speaker identity based on which name was mentioned more
     speaker_identity = {}
-
-    # Determine speaker identity based on name mentions
-    for speaker, counts in speaker_counts.items():
+    for speaker_id, counts in speaker_counts.items():
         if counts['Nikolay'] > counts['Michael']:
-            speaker_identity[speaker] = 'Michael'
+            speaker_identity[speaker_id] = 'Nikolay'
         else:
-            speaker_identity[speaker] = 'Nikolay'
+            speaker_identity[speaker_id] = 'Michael'
 
     return speaker_identity
 
 
 if __name__ == "__main__":
-    print(main())
+    parser = argparse.ArgumentParser(
+        description='Convert Deepgram JSON transcript to SRT subtitle format'
+    )
+    parser.add_argument(
+        '-i', '--input',
+        help='Input JSON file path (default: 060/formatted.json)',
+        default=None
+    )
+    parser.add_argument(
+        '-o', '--output',
+        help='Output SRT file path (default: print to stdout)',
+        default=None
+    )
+
+    args = parser.parse_args()
+
+    result = main(input_file=args.input, output_file=args.output)
+    if result:  # Only print if not written to file
+        print(result)
 
 
